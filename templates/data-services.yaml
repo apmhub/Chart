@@ -1,0 +1,171 @@
+{{- range $name := list "postgresql" "redis" "etcd" }}
+{{- $svc := index $.Values $name }}
+{{- if $svc.enabled }}
+{{- $full := printf "%s-%s" (include "armhub.fullname" $) $name }}
+{{- $port := index (dict "postgresql" 5432 "redis" 6379 "etcd" 2379) $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "armhub.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  clusterIP: None
+  ports:
+    - name: client
+      port: {{ $port }}
+      targetPort: client
+  selector:
+    {{- include "armhub.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "armhub.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  serviceName: {{ $full }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "armhub.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "armhub.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+      annotations:
+        checksum/auth: {{ $svc.auth | toJson | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $svc.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ if eq $name "redis" }}{{ include "armhub.redisImage" $ | quote }}{{ else }}{{ $svc.image | quote }}{{ end }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          {{- if eq $name "postgresql" }}
+          env:
+            - name: POSTGRES_USER
+              value: {{ $svc.auth.username | quote }}
+            - name: POSTGRES_DB
+              value: {{ $svc.auth.database | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.postgresSecret" $ }}
+                  key: {{ $svc.auth.passwordKey }}
+            - name: PGDATA
+              value: /data/pgdata
+          {{- else if eq $name "redis" }}
+          command: [sh, -ec]
+          args:
+            - |
+              # Hashing avoids putting credentials in argv or config syntax issues.
+              umask 077
+              password_hash=$(printf '%s' "$REDIS_PASSWORD" | sha256sum | cut -d ' ' -f 1)
+              printf 'user default on #%s ~* &* +@all\n' "$password_hash" > /tmp/redis.conf
+              exec {{ ternary "valkey-server" "redis-server" (eq $svc.engine "valkey") }} /tmp/redis.conf --dir /data --appendonly yes --protected-mode yes
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.redisSecret" $ }}
+                  key: {{ $svc.auth.passwordKey }}
+          {{- else if eq $name "etcd" }}
+          command: [/usr/local/bin/etcd]
+          args:
+            - --name=default
+            - --data-dir=/data/etcd
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --advertise-client-urls=http://{{ $full }}:2379
+            - --listen-peer-urls=http://127.0.0.1:2380
+            - --initial-advertise-peer-urls=http://127.0.0.1:2380
+            - --initial-cluster=default=http://127.0.0.1:2380
+          {{- end }}
+          ports:
+            - name: client
+              containerPort: {{ $port }}
+          {{- if eq $name "postgresql" }}
+          readinessProbe:
+            exec:
+              command: [sh, -ec, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" -h 127.0.0.1']
+            periodSeconds: 5
+          startupProbe:
+            exec:
+              command: [sh, -ec, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" -h 127.0.0.1']
+            periodSeconds: 5
+            failureThreshold: 60
+          {{- else if eq $name "redis" }}
+          readinessProbe:
+            exec:
+              command: [sh, -ec, 'VALKEYCLI_AUTH="$REDIS_PASSWORD" REDISCLI_AUTH="$REDIS_PASSWORD" {{ ternary "valkey-cli" "redis-cli" (eq $svc.engine "valkey") }} ping | grep -q PONG']
+            periodSeconds: 5
+          {{- else if eq $name "etcd" }}
+          readinessProbe:
+            httpGet: {path: /health, port: client}
+            periodSeconds: 5
+          {{- end }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq $name "postgresql" }}
+            - name: run
+              mountPath: /var/run/postgresql
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if eq $name "postgresql" }}
+        - name: run
+          emptyDir: {}
+        {{- end }}
+        {{- if $svc.persistence.existingClaim }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $svc.persistence.existingClaim }}
+        {{- else if not $svc.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if and $svc.persistence.enabled (not $svc.persistence.existingClaim) }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $svc.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $svc.persistence.size }}
+  {{- end }}
+{{- end }}
+{{- end }}

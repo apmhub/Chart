@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "armhub.fullname" . }}
+  labels:
+    {{- include "armhub.labels" . | nindent 4 }}
+data:
+  POSTGRES_HOST: {{ include "armhub.postgresHost" . | quote }}
+  POSTGRES_PORT: {{ ternary 5432 .Values.postgresql.external.port .Values.postgresql.enabled | quote }}
+  POSTGRES_USER: {{ .Values.postgresql.auth.username | quote }}
+  POSTGRES_DB: {{ .Values.postgresql.auth.database | quote }}
+  POSTGRES_SSLMODE: {{ .Values.postgresql.tls.sslMode | quote }}
+  {{- with .Values.postgresql.tls.existingSecret }}
+  POSTGRES_SSLROOTCERT: /etc/armhub/postgresql-tls/ca.crt
+  {{- end }}
+  {{- if .Values.postgresql.tls.certKey }}
+  POSTGRES_SSLCERT: /etc/armhub/postgresql-tls/tls.crt
+  POSTGRES_SSLKEY: /etc/armhub/postgresql-tls/tls.key
+  {{- end }}
+  ADMIN_USERNAME: {{ .Values.auth.adminUsername | quote }}
+  CERTS_DIR: {{ ternary "/etc/armhub/mtls" "/var/lib/armhub/certs" (not (empty .Values.mtls.existingSecret)) | quote }}
+  INFO_SCRAPE_INTERVAL: {{ .Values.panel.infoScrapeInterval | quote }}
+  VICTORIA_TARGETS_PATH: /app/victoria_config/targets.json
+  VICTORIA_URL: {{ ternary "http://127.0.0.1:8428" .Values.victoriametrics.external.url .Values.victoriametrics.enabled | quote }}
+  SSH_PORT: {{ .Values.panel.ssh.port | quote }}
+  SSH_USER: {{ .Values.panel.ssh.user | quote }}
+  SSH_IDLE_TIMEOUT: {{ .Values.panel.ssh.idleTimeout | quote }}
+  SSH_MAX_SESSIONS: {{ .Values.panel.ssh.maxSessions | quote }}
+  {{- if .Values.panel.ssh.existingSecret }}
+  SSH_PRIVATE_KEY_PATH: /etc/armhub/ssh/id_ed25519
+  {{- end }}
+  VNC_PORT: {{ .Values.panel.vnc.port | quote }}
+  VNC_IDLE_TIMEOUT: {{ .Values.panel.vnc.idleTimeout | quote }}
+  VNC_MAX_SESSIONS: {{ .Values.panel.vnc.maxSessions | quote }}
+  {{- if or .Values.redis.enabled .Values.redis.external.host }}
+  REDIS_HOST: {{ ternary (printf "%s-redis" (include "armhub.fullname" .)) .Values.redis.external.host .Values.redis.enabled | quote }}
+  REDIS_PORT: {{ ternary 6379 .Values.redis.external.port .Values.redis.enabled | quote }}
+  REDIS_USERNAME: {{ .Values.redis.auth.username | quote }}
+  REDIS_DB: {{ .Values.redis.database | quote }}
+  REDIS_TLS_ENABLED: {{ .Values.redis.tls.enabled | quote }}
+  {{- end }}
+  {{- if or .Values.etcd.enabled .Values.etcd.external.endpoints }}
+  ETCD_ENDPOINTS: {{ ternary (printf "http://%s-etcd:2379" (include "armhub.fullname" .)) (join "," .Values.etcd.external.endpoints) .Values.etcd.enabled | quote }}
+  ETCD_USERNAME: {{ .Values.etcd.auth.username | quote }}
+  {{- end }}
+  {{- range $name := list "redis" "etcd" }}
+  {{- $svc := index $.Values $name }}
+  {{- if $svc.tls.existingSecret }}
+  {{ upper $name }}_CACERT: {{ printf "/etc/armhub/%s-tls/ca.crt" $name | quote }}
+  {{- if $svc.tls.certKey }}
+  {{ upper $name }}_CERT: {{ printf "/etc/armhub/%s-tls/tls.crt" $name | quote }}
+  {{ upper $name }}_KEY: {{ printf "/etc/armhub/%s-tls/tls.key" $name | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+{{- if .Values.victoriametrics.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "armhub.fullname" . }}-metrics
+  labels:
+    {{- include "armhub.labels" . | nindent 4 }}
+data:
+  scrape.yml: |
+    scrape_configs:
+      - job_name: nodes
+        scrape_interval: {{ .Values.victoriametrics.scrapeInterval }}
+        file_sd_configs:
+          - files:
+              - /etc/victoriametrics/targets/targets.json
+{{- end }}

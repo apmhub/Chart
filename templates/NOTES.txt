@@ -1,0 +1,17 @@
+ARM-HUB panel: {{ include "armhub.fullname" . }}
+
+For local access:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "armhub.fullname" . }} 8080:{{ .Values.service.httpPort }} 8443:{{ .Values.service.mtlsPort }}
+
+Admin username: {{ .Values.auth.adminUsername }}
+Admin password Secret: {{ include "armhub.authSecret" . }} (key {{ .Values.auth.secretKeys.adminPassword }})
+
+Set up a reachable TCP endpoint for node mTLS on port {{ .Values.service.mtlsPort }}.
+HTTP Ingress alone does not expose the node connection.
+Redis/Valkey/etcd settings prepare infrastructure; backend clients are not implemented yet.
+{{- if not .Values.persistence.enabled }}
+Panel persistence is disabled: generated PKI and bundled metric history are lost on pod replacement.
+{{- end }}
+{{- if not .Values.victoriametrics.enabled }}
+Configure node scraping separately on the external VictoriaMetrics server.
+{{- end }}

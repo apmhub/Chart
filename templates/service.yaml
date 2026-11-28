@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "armhub.fullname" . }}
+  labels:
+    {{- include "armhub.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- with .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ .Values.service.httpPort }}
+      targetPort: http
+      {{- if and (ne .Values.service.type "ClusterIP") .Values.service.httpNodePort }}
+      nodePort: {{ .Values.service.httpNodePort }}
+      {{- end }}
+    - name: mtls
+      port: {{ .Values.service.mtlsPort }}
+      targetPort: mtls
+      {{- if and (ne .Values.service.type "ClusterIP") .Values.service.mtlsNodePort }}
+      nodePort: {{ .Values.service.mtlsNodePort }}
+      {{- end }}
+  selector:
+    {{- include "armhub.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: panel

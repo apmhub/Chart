@@ -1,0 +1,13 @@
+# Replace the image tag with a release/commit published by CI.
+image:
+  tag: replace-with-published-tag
+
+# PostgreSQL and VictoriaMetrics are enabled by default.
+# Optional single-instance services for developing the future integrations:
+redis:
+  enabled: true
+etcd:
+  enabled: true
+
+service:
+  type: LoadBalancer

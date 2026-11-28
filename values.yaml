@@ -1,0 +1,223 @@
+# The panel keeps WebSocket sessions and runbooks in process memory.
+replicaCount: 1
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/apmhub/panel
+  # CI publishes commit hashes and release tags. Set a published tag before installing.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+service:
+  type: ClusterIP
+  httpPort: 8080
+  mtlsPort: 8443
+  httpNodePort: null
+  mtlsNodePort: null
+  annotations: {}
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+
+# HTTP ingress serves the UI/API. Node mTLS must reach service.mtlsPort directly
+# (LoadBalancer, NodePort or ingress-controller TCP/TLS passthrough).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: armhub.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+auth:
+  adminUsername: admin
+  # Empty values are generated once and reused on upgrades via Helm lookup.
+  adminPassword: ""
+  jwtSecret: ""
+  vncPassword: ""
+  existingSecret: ""
+  secretKeys:
+    adminPassword: admin-password
+    jwtSecret: jwt-secret
+    vncPassword: vnc-password
+
+panel:
+  infoScrapeInterval: 30s
+  ssh:
+    existingSecret: ""
+    privateKeyKey: id_ed25519
+    port: 22
+    user: root
+    idleTimeout: 5m
+    maxSessions: 50
+  vnc:
+    port: 5900
+    idleTimeout: 5m
+    maxSessions: 50
+
+# Persists the generated PKI and (when enabled) VictoriaMetrics data.
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 10Gi
+  annotations: {}
+
+mtls:
+  # Optional Secret must contain ca.crt, ca.key, server.crt, server.key,
+  # node.crt and node.key: the current backend checks all six files.
+  existingSecret: ""
+
+agentBinaries:
+  # Optional PVC containing armnode-linux-amd64 / armnode-linux-arm64.
+  existingClaim: ""
+
+postgresql:
+  # true = create PostgreSQL; false = connect to external.host.
+  enabled: true
+  image: postgres:17-alpine
+  # UID/GID of postgres in the official Alpine image; change for other images.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    seccompProfile: {type: RuntimeDefault}
+  auth:
+    username: armhub
+    database: armhub
+    password: ""
+    existingSecret: ""
+    passwordKey: password
+  external:
+    host: ""
+    port: 5432
+  tls:
+    # TLS modes exposed by this chart: disable, require, verify-ca, verify-full.
+    sslMode: disable
+    existingSecret: ""
+    caKey: ca.crt
+    certKey: ""
+    keyKey: ""
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    size: 8Gi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 1Gi}
+
+# Sidecar shares the dynamic targets.json directory with the panel.
+victoriametrics:
+  enabled: true
+  image: victoriametrics/victoria-metrics:v1.122.0
+  retentionPeriod: 30d
+  scrapeInterval: 30s
+  external:
+    # Used when enabled=false. Configure scraping separately on that server.
+    url: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 1Gi}
+
+# Redis/Valkey and etcd are optional infrastructure for future backend modules.
+# Config/credentials are delivered as env vars; the current backend does not use them.
+# Set enabled=true for a bundled single instance OR fill external.* for an existing one.
+redis:
+  enabled: false
+  # redis or valkey; both use the same connection settings and REDIS_* contract.
+  engine: redis
+  # Empty = redis:7.4-alpine or valkey/valkey:8-alpine, according to engine.
+  image: ""
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  database: 0
+  auth:
+    username: ""
+    password: ""
+    existingSecret: ""
+    passwordKey: password
+  external:
+    host: ""
+    port: 6379
+  tls:
+    enabled: false
+    existingSecret: ""
+    caKey: ca.crt
+    certKey: ""
+    keyKey: ""
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+etcd:
+  enabled: false
+  image: quay.io/coreos/etcd:v3.6.6
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  auth:
+    username: ""
+    existingSecret: ""
+    passwordKey: password
+  external:
+    endpoints: []
+  tls:
+    existingSecret: ""
+    caKey: ca.crt
+    certKey: ""
+    keyKey: ""
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# Restricts bundled data-service ingress to this release's panel pods.
+# Requires a CNI that enforces Kubernetes NetworkPolicy.
+networkPolicy:
+  enabled: true
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 512Mi}
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []

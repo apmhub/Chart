@@ -1,0 +1,306 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "armhub.fullname" . }}
+  labels:
+    {{- include "armhub.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # Avoid overlapping writers to the PKI/data volume and competing node hubs.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "armhub.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: panel
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/credentials: {{ dict "auth" .Values.auth "postgresql" .Values.postgresql.auth "redis" .Values.redis.auth "etcd" .Values.etcd.auth | toJson | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "armhub.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: panel
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        - name: wait-for-postgresql
+          image: {{ .Values.postgresql.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          command: [sh, -ec]
+          args:
+            - |
+              attempts=0
+              until psql -w --no-psqlrc -Atqc 'SELECT 1' >/dev/null 2>&1; do
+                attempts=$((attempts + 1))
+                if [ "$attempts" -ge 120 ]; then
+                  echo 'PostgreSQL connection failed; check endpoint, credentials and TLS configuration.' >&2
+                  exit 1
+                fi
+                echo 'Waiting for PostgreSQL...'
+                sleep 2
+              done
+          env:
+            - name: PGHOST
+              value: {{ include "armhub.postgresHost" . | quote }}
+            - name: PGPORT
+              value: {{ ternary 5432 .Values.postgresql.external.port .Values.postgresql.enabled | quote }}
+            - name: PGUSER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgresql.auth.database | quote }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.postgresSecret" . }}
+                  key: {{ .Values.postgresql.auth.passwordKey }}
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
+            - name: PGSSLMODE
+              value: {{ .Values.postgresql.tls.sslMode | quote }}
+            {{- if .Values.postgresql.tls.existingSecret }}
+            - name: PGSSLROOTCERT
+              value: /etc/armhub/postgresql-tls/ca.crt
+            {{- end }}
+            {{- if .Values.postgresql.tls.certKey }}
+            - name: PGSSLCERT
+              value: /etc/armhub/postgresql-tls/tls.crt
+            - name: PGSSLKEY
+              value: /etc/armhub/postgresql-tls/tls.key
+            {{- end }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.postgresql.tls.existingSecret }}
+            - name: postgresql-tls
+              mountPath: /etc/armhub/postgresql-tls
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: panel
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: mtls
+              containerPort: 8443
+          envFrom:
+            - configMapRef:
+                name: {{ include "armhub.fullname" . }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.postgresSecret" . }}
+                  key: {{ .Values.postgresql.auth.passwordKey }}
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.authSecret" . }}
+                  key: {{ .Values.auth.secretKeys.adminPassword }}
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.authSecret" . }}
+                  key: {{ .Values.auth.secretKeys.jwtSecret }}
+            - name: VNC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.authSecret" . }}
+                  key: {{ .Values.auth.secretKeys.vncPassword }}
+                  optional: true
+            {{- if and (or .Values.redis.enabled .Values.redis.external.host) (or .Values.redis.enabled .Values.redis.auth.existingSecret .Values.redis.auth.password) }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "armhub.redisSecret" . }}
+                  key: {{ .Values.redis.auth.passwordKey }}
+            {{- end }}
+            {{- if .Values.etcd.auth.existingSecret }}
+            - name: ETCD_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.etcd.auth.existingSecret }}
+                  key: {{ .Values.etcd.auth.passwordKey }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/armhub
+            - name: targets
+              mountPath: /app/victoria_config
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.mtls.existingSecret }}
+            - name: mtls
+              mountPath: /etc/armhub/mtls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.agentBinaries.existingClaim }}
+            - name: agent-binaries
+              mountPath: /app/bin
+              readOnly: true
+            {{- end }}
+            {{- if .Values.panel.ssh.existingSecret }}
+            - name: ssh
+              mountPath: /etc/armhub/ssh
+              readOnly: true
+            {{- end }}
+            {{- range $name := list "postgresql" "redis" "etcd" }}
+            {{- if (index $.Values $name).tls.existingSecret }}
+            - name: {{ $name }}-tls
+              mountPath: /etc/armhub/{{ $name }}-tls
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- if .Values.victoriametrics.enabled }}
+        - name: victoriametrics
+          image: {{ .Values.victoriametrics.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          args:
+            - -storageDataPath=/var/lib/armhub/metrics
+            - -retentionPeriod={{ .Values.victoriametrics.retentionPeriod }}
+            - -promscrape.config=/etc/victoriametrics/config/scrape.yml
+            - -promscrape.fileSDCheckInterval=15s
+          ports:
+            - name: metrics
+              containerPort: 8428
+          readinessProbe:
+            httpGet: {path: /health, port: metrics}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: metrics}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.victoriametrics.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/armhub
+            - name: targets
+              mountPath: /etc/victoriametrics/targets
+              readOnly: true
+            - name: metrics-config
+              mountPath: /etc/victoriametrics/config
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (include "armhub.fullname" .) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: targets
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.agentBinaries.existingClaim }}
+        - name: agent-binaries
+          persistentVolumeClaim:
+            claimName: {{ .Values.agentBinaries.existingClaim }}
+        {{- end }}
+        {{- if .Values.victoriametrics.enabled }}
+        - name: metrics-config
+          configMap:
+            name: {{ include "armhub.fullname" . }}-metrics
+        {{- end }}
+        {{- if .Values.mtls.existingSecret }}
+        - name: mtls
+          secret:
+            secretName: {{ .Values.mtls.existingSecret }}
+            defaultMode: 0440
+            items:
+              {{- range list "ca.crt" "ca.key" "server.crt" "server.key" "node.crt" "node.key" }}
+              - key: {{ . }}
+                path: {{ . }}
+              {{- end }}
+        {{- end }}
+        {{- if .Values.panel.ssh.existingSecret }}
+        - name: ssh
+          secret:
+            secretName: {{ .Values.panel.ssh.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.panel.ssh.privateKeyKey }}
+                path: id_ed25519
+        {{- end }}
+        {{- range $name := list "postgresql" "redis" "etcd" }}
+        {{- $tls := (index $.Values $name).tls }}
+        {{- if $tls.existingSecret }}
+        - name: {{ $name }}-tls
+          secret:
+            secretName: {{ $tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ $tls.caKey }}
+                path: ca.crt
+              {{- if $tls.certKey }}
+              - key: {{ $tls.certKey }}
+                path: tls.crt
+              - key: {{ $tls.keyKey }}
+                path: tls.key
+              {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

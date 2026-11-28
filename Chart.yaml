@@ -1,0 +1,7 @@
+apiVersion: v2
+name: armhub-panel
+description: ARM-HUB panel with optional local data services and existing external services
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.25.0-0"

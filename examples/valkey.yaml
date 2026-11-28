@@ -1,0 +1,16 @@
+image:
+  tag: replace-with-published-tag
+
+# PostgreSQL + VictoriaMetrics + Valkey instead of Redis.
+redis:
+  enabled: true
+  engine: valkey
+
+# For an existing Valkey server, use enabled=false and configure:
+# redis:
+#   engine: valkey
+#   external:
+#     host: valkey.example.com
+#     port: 6379
+#   auth:
+#     existingSecret: armhub-valkey

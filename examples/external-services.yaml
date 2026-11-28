@@ -1,0 +1,55 @@
+# Secrets must already exist in the release namespace.
+image:
+  tag: replace-with-published-tag
+
+auth:
+  existingSecret: armhub-auth
+
+postgresql:
+  enabled: false
+  external:
+    host: postgres.example.com
+    port: 5432
+  auth:
+    username: armhub
+    database: armhub
+    existingSecret: armhub-postgresql
+    passwordKey: password
+  tls:
+    sslMode: verify-full
+    existingSecret: postgres-ca
+
+redis:
+  enabled: false
+  external:
+    host: redis.example.com
+    port: 6380
+  auth:
+    username: default
+    existingSecret: armhub-redis
+  tls:
+    enabled: true
+    existingSecret: redis-ca
+
+etcd:
+  enabled: false
+  external:
+    endpoints:
+      - https://etcd-1.example.com:2379
+      - https://etcd-2.example.com:2379
+      - https://etcd-3.example.com:2379
+  auth:
+    username: armhub
+    existingSecret: armhub-etcd
+  tls:
+    existingSecret: etcd-client-tls
+    certKey: tls.crt
+    keyKey: tls.key
+
+victoriametrics:
+  enabled: false
+  external:
+    url: https://metrics.example.com
+
+service:
+  type: LoadBalancer
